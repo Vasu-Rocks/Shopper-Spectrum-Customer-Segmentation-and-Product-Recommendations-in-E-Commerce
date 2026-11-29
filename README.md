@@ -4,6 +4,8 @@ Shopper Spectrum is an end-to-end Machine Learning web application designed to h
 
 Built with Streamlit, Scikit-Learn and mlxtend, this project processes raw transaction data to build a robust Customer Relationship Management (CRM) dashboard.
 
+**Live demo:** https://nrubqwac9wxuhyundha5rd.streamlit.app/
+
 ---
 
 ## Key Features
