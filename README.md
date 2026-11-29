@@ -11,7 +11,8 @@ Built with Streamlit, Scikit-Learn and mlxtend, this project processes raw trans
 ## Key Features
 
 *   Store Performance Dashboard : Headline KPIs (revenue, orders, customers, average order value), monthly revenue trend, top products (by units or revenue), top countries and customer/revenue share by segment, visualized with Plotly.
-*   Customer Profile : Look up any customer by their ID to get a view of their purchasing behavior. View their RFM (Recency, Frequency, Monetary) stats, their assigned value segment, their complete purchase history, and receive personalized recommendations ranked by association strength.
+*   Customer Profile : Pick any customer from a searchable list (or filter by segment) to get a view of their purchasing behavior. View their RFM (Recency, Frequency, Monetary) stats, their assigned value segment, their complete purchase history, and receive personalized recommendations ranked by association strength.
+*   Data Explorer : Browse and search every customer (with segment and RFM values), every product, and the association rules, and download the customer table as CSV. Use it to find valid Customer IDs for the Customer Profile page.
 *   Customer Segmentation : Uses K-Means clustering on log-transformed RFM values to group customers into segments (`High-Value`, `Regular`, `Occasional Shopper`, `At-Risk`). Segment names are derived from each cluster's behaviour (highest spend = High-Value, longest inactive = At-Risk). The app also shows the elbow and silhouette analysis behind the choice of k.
     *   Individual Prediction: Enter manual RFM values to instantly predict a customer's segment.
     *   Batch Prediction: Upload a CSV of RFM values (a template is provided) to segment thousands of customers at once. Invalid rows are flagged instead of crashing the run.

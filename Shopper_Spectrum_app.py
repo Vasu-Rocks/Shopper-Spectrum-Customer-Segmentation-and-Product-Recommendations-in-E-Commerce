@@ -49,7 +49,8 @@ product_map, neighbors, bought_together = A["product_map"], A["neighbors"], A["b
 dash, metrics = A["dashboard"], A["cluster_metrics"]
 
 st.sidebar.title("Shopper Spectrum")
-page = st.sidebar.radio("Select Module", ["Dashboard", "Customer Profile", "Clustering", "Recommendation"])
+page = st.sidebar.radio("Select Module", ["Dashboard", "Customer Profile", "Clustering",
+                                          "Recommendation", "Data Explorer"])
 st.sidebar.caption("Data: UCI Online Retail (UK retailer, Dec 2010 - Dec 2011). Amounts in GBP.")
 
 
@@ -126,22 +127,21 @@ if page == "Dashboard":
 # --------------------------------------------------------- Customer Profile
 elif page == "Customer Profile":
     st.title("Customer Profile")
-    st.write("Look up a customer to see their RFM profile, purchase history and recommendations.")
-    sample_ids = ", ".join(str(i) for i in profiles["CustomerID"].head(3))
-    raw = st.text_input("Customer ID", placeholder=f"e.g. {sample_ids}")
+    st.write("Pick a customer to see their RFM profile, purchase history and recommendations. "
+             "Click the box and type to search, or browse all customers in the **Data Explorer**.")
+    f1, f2 = st.columns([1, 2])
+    seg_filter = f1.selectbox("Filter by segment", ["All"] + sorted(profiles["Segment"].unique()))
+    pool = profiles if seg_filter == "All" else profiles[profiles["Segment"] == seg_filter]
+    pool = pool.sort_values("Monetary", ascending=False)
+    segment_of = dict(zip(pool["CustomerID"], pool["Segment"]))
+    cust_id = f2.selectbox(
+        f"Customer ID ({len(pool):,} customers, biggest spenders first)",
+        list(segment_of), index=None, placeholder="Choose or type a customer ID",
+        format_func=lambda cid: f"{cid}  ·  {segment_of[cid]}",
+    )
 
-    if raw:
-        try:
-            cust_id = int(float(raw.strip()))
-        except ValueError:
-            st.error("Please enter a numeric Customer ID.")
-            st.stop()
-
-        match = profiles[profiles["CustomerID"] == cust_id]
-        if match.empty:
-            st.warning("Customer ID not found.")
-            st.stop()
-        p = match.iloc[0]
+    if cust_id is not None:
+        p = profiles[profiles["CustomerID"] == cust_id].iloc[0]
 
         st.header(f"Customer {cust_id}")
         c1, c2, c3, c4 = st.columns(4)
@@ -277,3 +277,47 @@ elif page == "Recommendation":
                 st.write("No similarity data for this item.")
             for other, score in sims:
                 st.markdown(f"- **{describe(product_map, other)}** *(Similarity: {score:.2f})*")
+
+# ------------------------------------------------------------ Data Explorer
+elif page == "Data Explorer":
+    st.title("Data Explorer")
+    st.write("Browse the data behind the app. Use it to find valid Customer IDs and product codes.")
+    tab_c, tab_p, tab_r = st.tabs(["Customers", "Products", "Association rules"])
+
+    with tab_c:
+        st.subheader(f"Customers ({len(profiles):,})")
+        c1, c2 = st.columns([1, 1])
+        segs = c1.multiselect("Segment", sorted(profiles["Segment"].unique()),
+                              default=sorted(profiles["Segment"].unique()))
+        id_query = c2.text_input("Search by Customer ID (partial is fine)")
+        view = profiles[profiles["Segment"].isin(segs)][["CustomerID", "Segment", *RFM_COLUMNS]]
+        if id_query:
+            view = view[view["CustomerID"].astype(str).str.contains(id_query.strip())]
+        view = view.sort_values("Monetary", ascending=False).round({"Monetary": 2})
+        st.caption(f"{len(view):,} customers shown. Click a column header to sort. "
+                   "Copy an ID into the Customer Profile page.")
+        st.dataframe(view, hide_index=True, width="stretch")
+        st.download_button("Download as CSV", view.to_csv(index=False).encode("utf-8"),
+                           "customers.csv", "text/csv")
+
+    with tab_p:
+        st.subheader(f"Products ({len(product_map):,})")
+        q = st.text_input("Search product name or code")
+        prod = pd.DataFrame({"StockCode": list(product_map), "Description": list(product_map.values())})
+        if q:
+            mask = (prod["Description"].str.contains(q.strip(), case=False, regex=False)
+                    | prod["StockCode"].str.contains(q.strip(), case=False, regex=False))
+            prod = prod[mask]
+        st.caption(f"{len(prod):,} products shown.")
+        st.dataframe(prod.sort_values("Description"), hide_index=True, width="stretch")
+
+    with tab_r:
+        st.subheader("Frequently-bought-together rules")
+        st.caption("Confidence = share of orders with the first item that also contain the second. "
+                   "Lift > 1 means they are bought together more often than chance.")
+        rules = pd.DataFrame(
+            [(describe(product_map, a), describe(product_map, b), conf, lift)
+             for a, lst in bought_together.items() for b, conf, lift in lst],
+            columns=["If a customer buys", "They also buy", "Confidence", "Lift"],
+        ).sort_values("Lift", ascending=False)
+        st.dataframe(rules.round({"Confidence": 2, "Lift": 2}), hide_index=True, width="stretch")
