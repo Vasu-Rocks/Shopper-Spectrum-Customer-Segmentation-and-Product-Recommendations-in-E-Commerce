@@ -1,275 +1,279 @@
-import streamlit as st
-import pandas as pd
-import numpy as np
-import joblib
-import plotly.express as px
 import io
 
-# ------------------ Page Configuration ------------------
+import pandas as pd
+import plotly.express as px
+import streamlit as st
+
+import utils
+from utils import RFM_COLUMNS, SEGMENT_COLORS, describe, money
+
 st.set_page_config(page_title="Shopper Spectrum", layout="wide")
 
-# ------------------ Load Models and Data ------------------
+
+# ------------------------------------------------------------- data loading
 @st.cache_resource
-def load_models():
+def load_artifacts():
+    if not utils.artifacts_ready():
+        return None
     try:
-        with open('pipeline.pkl', 'rb') as f:
-            pipeline = joblib.load(f)
-        with open('cluster_labels.pkl', 'rb') as f:
-            cluster_labels = joblib.load(f)
-    except FileNotFoundError:
-        pipeline, cluster_labels = None, None
+        return {key: utils.load_artifact(key) for key in utils.ARTIFACTS}
+    except Exception:  # e.g. pickles built with a different scikit-learn version
+        return None
 
-    try:
-        with open('dashboard_data.pkl', 'rb') as f:
-            dashboard_data = joblib.load(f)
-    except FileNotFoundError:
-        dashboard_data = None
 
-    try:
-        with open('similarity_matrix.pkl', 'rb') as f:
-            similarity_matrix = joblib.load(f)
-        with open('product_map.pkl', 'rb') as f:
-            product_map = joblib.load(f)
-    except FileNotFoundError:
-        similarity_matrix, product_map = None, None
-        
-    try:
-        with open('customer_profiles.pkl', 'rb') as f:
-            customer_profiles = joblib.load(f)
-        with open('customer_history.pkl', 'rb') as f:
-            customer_history = joblib.load(f)
-    except FileNotFoundError:
-        customer_profiles, customer_history = None, None
+def build_models_ui():
+    """First-run helper so a fresh clone / cloud deploy works without a shell."""
+    st.title("Shopper Spectrum")
+    st.warning("Model files were not found. They are generated from the Online "
+               "Retail dataset (one-time download of about 23 MB, takes a few minutes).")
+    if st.button("Download dataset and build models", type="primary"):
+        import generate_models
+        import setup_data
+        with st.status("Setting things up...", expanded=True) as status:
+            setup_data.download_dataset(log=st.write)
+            st.write("Training models...")
+            generate_models.run()
+            status.update(label="Done", state="complete")
+        load_artifacts.clear()
+        st.rerun()
 
-    try:
-        with open('association_rules.pkl', 'rb') as f:
-            association_rules = joblib.load(f)
-    except FileNotFoundError:
-        association_rules = None
 
-    return pipeline, cluster_labels, dashboard_data, similarity_matrix, product_map, customer_profiles, customer_history, association_rules
+A = load_artifacts()
+if A is None:
+    build_models_ui()
+    st.stop()
 
-pipeline, cluster_labels, dashboard_data, similarity_matrix, product_map, customer_profiles, customer_history, association_rules = load_models()
+pipeline, labels = A["pipeline"], A["cluster_labels"]
+profiles, history = A["profiles"], A["history"]
+product_map, neighbors, bought_together = A["product_map"], A["neighbors"], A["bought_together"]
+dash, metrics = A["dashboard"], A["cluster_metrics"]
 
 st.sidebar.title("Shopper Spectrum")
 page = st.sidebar.radio("Select Module", ["Dashboard", "Customer Profile", "Clustering", "Recommendation"])
+st.sidebar.caption("Data: UCI Online Retail (UK retailer, Dec 2010 - Dec 2011). Amounts in GBP.")
 
-# ------------------ Dashboard ------------------
+
+def recommendations_for(codes, limit=5):
+    """Rank products related to a set of purchased items.
+
+    Primary signal: market-basket rules (lift). If those do not cover the
+    customer's items, fall back to item-item similarity.
+    """
+    owned = set(codes)
+    scores = {}
+    for code in codes:
+        for other, _conf, lift in bought_together.get(code, []):
+            if other not in owned:
+                scores[other] = scores.get(other, 0.0) + lift
+    source = "Market Basket Analysis"
+    if not scores:
+        source = "purchase-pattern similarity"
+        for code in codes:
+            for other, sim in neighbors.get(code, []):
+                if other not in owned:
+                    scores[other] = scores.get(other, 0.0) + sim
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:limit]
+    return [code for code, _ in ranked], source
+
+
+# ---------------------------------------------------------------- Dashboard
 if page == "Dashboard":
     st.title("Store Performance Dashboard")
-    
-    if dashboard_data is None:
-        st.error("Dashboard data is missing. Please run `generate_models.py` to generate it.")
-    else:
-        st.write("Welcome to the interactive Shopper Spectrum Dashboard. Explore top-level store metrics below.")
-        
-        col1, col2 = st.columns(2)
-        
-        with col1:
-            st.subheader("Top 10 Selling Products")
-            top_products = dashboard_data['top_products']
-            df_top = pd.DataFrame(list(top_products.items()), columns=['Product', 'Quantity Sold'])
-            fig_top = px.bar(df_top, x='Quantity Sold', y='Product', orientation='h', color='Quantity Sold', color_continuous_scale='Blues')
-            fig_top.update_layout(yaxis={'categoryorder':'total ascending'})
-            st.plotly_chart(fig_top, use_container_width=True)
-            
-        with col2:
-            st.subheader("Top 10 Countries by Transactions")
-            top_countries = dashboard_data['transactions_by_country']
-            df_country = pd.DataFrame(list(top_countries.items()), columns=['Country', 'Transactions'])
-            fig_country = px.bar(df_country, x='Country', y='Transactions', color='Transactions', color_continuous_scale='Teal')
-            st.plotly_chart(fig_country, use_container_width=True)
+    k = dash["kpis"]
+    st.caption(f"Period: {k['date_range'][0]} to {k['date_range'][1]}")
 
-# ------------------ Customer Profile ------------------
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Revenue", money(k["revenue"]))
+    c2.metric("Orders", f"{k['orders']:,}")
+    c3.metric("Customers", f"{k['customers']:,}")
+    c4.metric("Products", f"{k['products']:,}")
+    c5.metric("Avg. order value", money(k["avg_order_value"]))
+
+    monthly = pd.DataFrame({"Month": list(dash["monthly_revenue"]),
+                            "Revenue": list(dash["monthly_revenue"].values())})
+    fig = px.line(monthly, x="Month", y="Revenue", markers=True, title="Monthly revenue")
+    st.plotly_chart(fig, width="stretch")
+    st.caption("The first month (Dec 2010) and last month (Dec 2011) are partial.")
+
+    col1, col2 = st.columns(2)
+    with col1:
+        by = st.radio("Rank products by", ["Units sold", "Revenue"], horizontal=True)
+        data = dash["top_products"] if by == "Units sold" else dash["top_products_revenue"]
+        df_top = pd.DataFrame({"Product": list(data), by: list(data.values())})
+        fig = px.bar(df_top, x=by, y="Product", orientation="h", color=by,
+                     color_continuous_scale="Blues", title=f"Top 10 products by {by.lower()}")
+        fig.update_layout(yaxis={"categoryorder": "total ascending"}, coloraxis_showscale=False)
+        st.plotly_chart(fig, width="stretch")
+    with col2:
+        df_c = pd.DataFrame({"Country": list(dash["transactions_by_country"]),
+                             "Transactions": list(dash["transactions_by_country"].values())})
+        fig = px.bar(df_c, x="Country", y="Transactions", color="Transactions",
+                     color_continuous_scale="Teal", title="Top 10 countries by orders")
+        fig.update_layout(coloraxis_showscale=False)
+        st.plotly_chart(fig, width="stretch")
+
+    seg = pd.DataFrame(dash["segment_summary"])
+    col3, col4 = st.columns(2)
+    with col3:
+        fig = px.pie(seg, names="Segment", values="Customers", color="Segment",
+                     color_discrete_map=SEGMENT_COLORS, title="Customers by segment")
+        st.plotly_chart(fig, width="stretch")
+    with col4:
+        fig = px.pie(seg, names="Segment", values="Revenue", color="Segment",
+                     color_discrete_map=SEGMENT_COLORS, title="Revenue by segment")
+        st.plotly_chart(fig, width="stretch")
+
+# --------------------------------------------------------- Customer Profile
 elif page == "Customer Profile":
     st.title("Customer Profile")
-    st.write("Search for an existing customer to view their complete profile, purchase history, and personalized recommendations.")
-    
-    if customer_profiles is None or customer_history is None:
-        st.error("Customer data missing. Please run `generate_models.py`.")
-    else:
-        cust_id_input = st.text_input("Enter Customer ID (e.g., 17850.0)")
-        
-        if cust_id_input:
-            try:
-                cust_id = float(cust_id_input)
-                profile = customer_profiles[customer_profiles['CustomerID'] == cust_id]
-                
-                if profile.empty:
-                    st.warning("Customer ID not found in database.")
-                else:
-                    st.markdown("---")
-                    st.header(f"Profile: {cust_id}")
-                    
-                    c1, c2, c3, c4 = st.columns(4)
-                    c1.metric("Recency", f"{int(profile['Recency'].values[0])} days")
-                    c2.metric("Frequency", f"{int(profile['Frequency'].values[0])} orders")
-                    c3.metric("Monetary", f"${profile['Monetary'].values[0]:.2f}")
-                    
-                    segment = profile['Segment'].values[0]
-                    color = "green" if segment == "High-Value" else "orange" if segment == "Regular" else "red" if segment == "At-Risk" else "blue"
-                    c4.markdown(f"### Segment\n<span style='color:{color}; font-weight:bold;'>{segment}</span>", unsafe_allow_html=True)
-                    
-                    st.markdown("---")
-                    
-                    col_hist, col_rec = st.columns(2)
-                    
-                    history_codes = customer_history.get(cust_id, [])
-                    history_names = []
-                    
-                    with col_hist:
-                        st.subheader("Past Purchases")
-                        if not history_codes:
-                            st.write("No item history found.")
-                        else:
-                            for code in history_codes:
-                                if code in product_map.index:
-                                    desc = product_map.loc[code]['Description']
-                                    if isinstance(desc, pd.Series): desc = desc.iloc[0]
-                                    history_names.append(desc)
-                                    st.markdown(f"- {desc}")
-                                    
-                    with col_rec:
-                        st.subheader("Personalized Recommendations")
-                        if not history_codes or association_rules is None or association_rules.empty:
-                            st.write("Not enough data for personalized recommendations.")
-                        else:
-                            st.write("*Based on Market Basket Analysis of their past purchases:*")
-                            recommended_items = set()
-                            for code in history_codes:
-                                relevant_rules = association_rules[association_rules['antecedents'].apply(lambda x: code in x)]
-                                top_rules = relevant_rules.sort_values(by='lift', ascending=False).head(3)
-                                for _, row in top_rules.iterrows():
-                                    for cons in row['consequents']:
-                                        if cons not in history_codes:
-                                            recommended_items.add(cons)
-                            
-                            if not recommended_items:
-                                st.write("No strong new recommendations found.")
-                            else:
-                                for rec_code in list(recommended_items)[:5]:
-                                    if rec_code in product_map.index:
-                                        desc = product_map.loc[rec_code]['Description']
-                                        if isinstance(desc, pd.Series): desc = desc.iloc[0]
-                                        st.markdown(f"- **{desc}**")
-            except ValueError:
-                st.error("Please enter a valid numeric Customer ID.")
+    st.write("Look up a customer to see their RFM profile, purchase history and recommendations.")
+    sample_ids = ", ".join(str(i) for i in profiles["CustomerID"].head(3))
+    raw = st.text_input("Customer ID", placeholder=f"e.g. {sample_ids}")
 
-# ------------------ Clustering ------------------
+    if raw:
+        try:
+            cust_id = int(float(raw.strip()))
+        except ValueError:
+            st.error("Please enter a numeric Customer ID.")
+            st.stop()
+
+        match = profiles[profiles["CustomerID"] == cust_id]
+        if match.empty:
+            st.warning("Customer ID not found.")
+            st.stop()
+        p = match.iloc[0]
+
+        st.header(f"Customer {cust_id}")
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Recency", f"{int(p['Recency'])} days")
+        c2.metric("Frequency", f"{int(p['Frequency'])} orders")
+        c3.metric("Monetary", money(p["Monetary"]))
+        color = SEGMENT_COLORS.get(p["Segment"], "gray")
+        c4.markdown(f"**Segment**<br><span style='color:{color};font-size:1.6rem;"
+                    f"font-weight:700'>{p['Segment']}</span>", unsafe_allow_html=True)
+
+        codes = history.get(cust_id, [])
+        col_hist, col_rec = st.columns(2)
+        with col_hist:
+            st.subheader("Most-bought products")
+            if codes:
+                for code in codes:
+                    st.markdown(f"- {describe(product_map, code)}")
+            else:
+                st.write("No item history found.")
+        with col_rec:
+            st.subheader("Recommended next")
+            recs, source = recommendations_for(codes)
+            if recs:
+                st.caption(f"Based on {source}, strongest first.")
+                for code in recs:
+                    st.markdown(f"- **{describe(product_map, code)}**")
+            else:
+                st.write("No strong recommendations found.")
+
+# --------------------------------------------------------------- Clustering
 elif page == "Clustering":
     st.title("Customer Segmentation")
-    
-    if pipeline is None or cluster_labels is None:
-        st.error("Model files are missing. Please run `generate_models.py`.")
-    else:
-        tab1, tab2 = st.tabs(["Individual Prediction", "Batch Prediction"])
-        
-        with tab1:
-            st.subheader("Predict Segment for a Single Customer")
-            recency = st.number_input("Recency (days since last purchase)", min_value=0, value=30)
-            frequency = st.number_input("Frequency (number of purchases)", min_value=0, value=5)
-            monetary = st.number_input("Monetary (total spend)", min_value=0.0, value=500.0)
+    tab1, tab2, tab3 = st.tabs(["Individual Prediction", "Batch Prediction", "How segments are built"])
 
-            if st.button("Predict Segment"):
-                input_df = pd.DataFrame([[recency, frequency, monetary]], columns=['Recency', 'Frequency', 'Monetary'])
-                cluster_id = pipeline.predict(input_df)[0]
-                segment = cluster_labels.get(cluster_id, "Unknown")
-                
-                if segment == "High-Value":
-                    st.success(f"This customer belongs to: **{segment}**")
-                elif segment == "At-Risk":
-                    st.error(f"This customer belongs to: **{segment}**")
-                else:
-                    st.info(f"This customer belongs to: **{segment}**")
+    with tab1:
+        st.subheader("Predict the segment of a single customer")
+        recency = st.number_input("Recency (days since last purchase)", min_value=0, value=30)
+        frequency = st.number_input("Frequency (number of orders)", min_value=0, value=5)
+        monetary = st.number_input("Monetary (total spend, GBP)", min_value=0.0, value=500.0)
+        if st.button("Predict Segment"):
+            row = pd.DataFrame([[recency, frequency, monetary]], columns=RFM_COLUMNS)
+            segment = labels.get(int(pipeline.predict(row)[0]), "Unknown")
+            msg = f"This customer belongs to: **{segment}**"
+            {"High-Value": st.success, "At-Risk": st.error}.get(segment, st.info)(msg)
 
-        with tab2:
-            st.subheader("Batch Prediction from CSV")
-            st.write("Upload a CSV file containing `Recency`, `Frequency`, and `Monetary` columns.")
-            uploaded_file = st.file_uploader("Choose a CSV file", type="csv")
-            
-            if uploaded_file is not None:
-                try:
-                    df_batch = pd.read_csv(uploaded_file)
-                    req_cols = ['Recency', 'Frequency', 'Monetary']
-                    if not all(col in df_batch.columns for col in req_cols):
-                        st.error(f"CSV must contain the following columns: {req_cols}")
-                    else:
-                        st.write("Preview of uploaded data:")
-                        st.dataframe(df_batch.head())
-                        
-                        if st.button("Run Batch Prediction"):
-                            with st.spinner('Predicting segments...'):
-                                features = df_batch[req_cols]
-                                predictions = pipeline.predict(features)
-                                df_batch['Segment'] = [cluster_labels.get(p, "Unknown") for p in predictions]
-                                
-                                st.success("Batch prediction complete!")
-                                st.write("Results preview:")
-                                st.dataframe(df_batch.head(10))
-                                
-                                csv = df_batch.to_csv(index=False).encode('utf-8')
-                                st.download_button(
-                                    label="Download Results as CSV",
-                                    data=csv,
-                                    file_name='segmented_customers.csv',
-                                    mime='text/csv',
-                                )
-                except Exception as e:
-                    st.error(f"Error processing file: {e}")
+    with tab2:
+        st.subheader("Batch prediction from CSV")
+        st.write("Upload a CSV with `Recency`, `Frequency` and `Monetary` columns.")
+        template = pd.DataFrame({"Recency": [10, 200], "Frequency": [12, 1], "Monetary": [5000.0, 120.0]})
+        st.download_button("Download CSV template", template.to_csv(index=False).encode(),
+                           "rfm_template.csv", "text/csv")
+        uploaded = st.file_uploader("Choose a CSV file", type="csv")
 
-# ------------------ Recommendation ------------------
+        if uploaded is not None:
+            try:
+                df_batch = pd.read_csv(uploaded)
+            except Exception as exc:  # noqa: BLE001
+                st.error(f"Could not read the file: {exc}")
+                st.stop()
+
+            missing = [c for c in RFM_COLUMNS if c not in df_batch.columns]
+            if missing:
+                st.error(f"Missing required column(s): {missing}")
+            else:
+                numeric = df_batch[RFM_COLUMNS].apply(pd.to_numeric, errors="coerce")
+                valid = numeric.notna().all(axis=1) & (numeric >= 0).all(axis=1)
+                if not valid.all():
+                    st.warning(f"{int((~valid).sum())} row(s) have missing, non-numeric or "
+                               "negative values and will be marked 'Invalid input'.")
+                st.dataframe(df_batch.head())
+
+                if st.button("Run Batch Prediction"):
+                    result = df_batch.copy()
+                    result["Segment"] = "Invalid input"
+                    if valid.any():
+                        preds = pipeline.predict(numeric[valid])
+                        result.loc[valid, "Segment"] = [labels.get(int(p), "Unknown") for p in preds]
+                    st.success(f"Segmented {int(valid.sum()):,} customers.")
+                    st.dataframe(result.head(20))
+                    st.bar_chart(result["Segment"].value_counts())
+                    st.download_button("Download results as CSV",
+                                       result.to_csv(index=False).encode("utf-8"),
+                                       "segmented_customers.csv", "text/csv")
+
+    with tab3:
+        st.subheader("Segment profiles")
+        st.write("Average behaviour of the customers in each segment:")
+        summary = profiles.groupby("Segment").agg(
+            Customers=("CustomerID", "count"),
+            Recency_days=("Recency", "mean"),
+            Orders=("Frequency", "mean"),
+            Spend=("Monetary", "mean"),
+        ).round(1).sort_values("Spend", ascending=False)
+        st.dataframe(summary)
+        st.write("Recency, Frequency and Monetary are log-transformed and standardised, then "
+                 "grouped with K-Means (k=4). Segment names come from each cluster's profile: "
+                 "highest spend = High-Value, longest inactive = At-Risk.")
+        fig = px.line(metrics, x="k", y="inertia", markers=True, title="Elbow curve (inertia)")
+        st.plotly_chart(fig, width="stretch")
+        fig = px.line(metrics, x="k", y="silhouette", markers=True, title="Silhouette score")
+        st.plotly_chart(fig, width="stretch")
+        st.caption("k=4 is chosen for business usefulness: k=2 only separates active from "
+                   "inactive customers, while k=4 gives four actionable groups with a "
+                   "similar silhouette to k=3 and k=5.")
+
+# ----------------------------------------------------------- Recommendation
 elif page == "Recommendation":
     st.title("Product Recommender")
+    st.write("Pick a product to see what is bought with it and what similar customers like.")
 
-    if similarity_matrix is None or product_map is None:
-        st.error("Recommendation model files are missing. Please run `generate_models.py`.")
-    else:
-        st.write("Select a product to find recommendations based on customer purchase history.")
-        
-        unique_products = product_map['Description'].dropna().unique().tolist()
-        unique_products.sort()
-        
-        selected_product = st.selectbox("Search and Select a Product", unique_products)
+    name_to_code = {}
+    for code in neighbors:
+        name_to_code.setdefault(describe(product_map, code), code)
+    selected = st.selectbox("Search and select a product", sorted(name_to_code))
 
-        if st.button("Recommend"):
-            matches = product_map[product_map['Description'] == selected_product]
-            if matches.empty:
-                st.error("Product not found.")
-            else:
-                stock_code = matches.index[0]
-                
-                col1, col2 = st.columns(2)
-                
-                with col1:
-                    st.write(f"### Frequently Bought Together")
-                    st.caption("Based on Market Basket Analysis (items bought in the exact same cart).")
-                    
-                    if association_rules is None or association_rules.empty:
-                        st.info("No Market Basket rules generated yet.")
-                    else:
-                        relevant_rules = association_rules[association_rules['antecedents'].apply(lambda x: stock_code in x)]
-                        if relevant_rules.empty:
-                            st.write("No strong association rules found for this specific item.")
-                        else:
-                            top_rules = relevant_rules.sort_values(by=['lift', 'confidence'], ascending=False).head(5)
-                            for _, row in top_rules.iterrows():
-                                for cons in row['consequents']:
-                                    if cons in product_map.index:
-                                        c_desc = product_map.loc[cons]['Description']
-                                        if isinstance(c_desc, pd.Series): c_desc = c_desc.iloc[0]
-                                        st.markdown(f"- **{c_desc}** *(Confidence: {row['confidence']:.0%})*")
-
-                with col2:
-                    st.write(f"### Customers Also Liked")
-                    st.caption("Based on overall purchase patterns (Cosine Similarity).")
-                    if stock_code not in similarity_matrix.index:
-                        st.warning("Product found, but no similarity data available.")
-                    else:
-                        similar_items = similarity_matrix[stock_code].sort_values(ascending=False).drop(stock_code).head(5)
-                        for code in similar_items.index:
-                            if code in product_map.index:
-                                desc = product_map.loc[code]['Description']
-                                if isinstance(desc, pd.Series): desc = desc.iloc[0]
-                                score = similar_items[code]
-                                if score > 0:
-                                    st.markdown(f"- **{desc}** *(Similarity: {score:.2f})*")
+    if st.button("Recommend"):
+        code = name_to_code[selected]
+        col1, col2 = st.columns(2)
+        with col1:
+            st.write("### Frequently Bought Together")
+            st.caption("Market Basket Analysis: items bought in the same order.")
+            rules = bought_together.get(code, [])[:5]
+            if not rules:
+                st.write("No strong association rules for this item.")
+            for other, conf, lift in rules:
+                st.markdown(f"- **{describe(product_map, other)}** "
+                            f"*(Confidence: {conf:.0%}, Lift: {lift:.1f})*")
+        with col2:
+            st.write("### Customers Also Liked")
+            st.caption("Cosine similarity of customer purchase patterns.")
+            sims = neighbors.get(code, [])[:5]
+            if not sims:
+                st.write("No similarity data for this item.")
+            for other, score in sims:
+                st.markdown(f"- **{describe(product_map, other)}** *(Similarity: {score:.2f})*")

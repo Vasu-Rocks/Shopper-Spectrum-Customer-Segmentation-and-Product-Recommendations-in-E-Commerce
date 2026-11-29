@@ -8,11 +8,11 @@ Built with Streamlit, Scikit-Learn and mlxtend, this project processes raw trans
 
 ## Key Features
 
-*   Store Performance Dashboard : An interactive overview of the store's top-performing metrics, including best-selling products and transaction volumes by country, visualized with Plotly.
-*   Customer Profile : Look up any customer by their ID to get a view of their purchasing behavior. View their RFM (Recency, Frequency, Monetary) stats, their assigned value segment, their complete purchase history, and receive personalized recommendations on what they are most likely to buy next.
-*   Customer Segmentation : Uses K-Means clustering to automatically group customers into segments (`High-Value`, `Regular`, `Occasional Shopper`, `At-Risk`). 
+*   Store Performance Dashboard : Headline KPIs (revenue, orders, customers, average order value), monthly revenue trend, top products (by units or revenue), top countries and customer/revenue share by segment, visualized with Plotly.
+*   Customer Profile : Look up any customer by their ID to get a view of their purchasing behavior. View their RFM (Recency, Frequency, Monetary) stats, their assigned value segment, their complete purchase history, and receive personalized recommendations ranked by association strength.
+*   Customer Segmentation : Uses K-Means clustering on log-transformed RFM values to group customers into segments (`High-Value`, `Regular`, `Occasional Shopper`, `At-Risk`). Segment names are derived from each cluster's behaviour (highest spend = High-Value, longest inactive = At-Risk). The app also shows the elbow and silhouette analysis behind the choice of k.
     *   Individual Prediction: Enter manual RFM values to instantly predict a customer's segment.
-    *   Batch Prediction: Upload a CSV of RFM values to segment thousands of customers simultaneously and download the results.
+    *   Batch Prediction: Upload a CSV of RFM values (a template is provided) to segment thousands of customers at once. Invalid rows are flagged instead of crashing the run.
 *   Advanced Product Recommender : 
     *   Frequently Bought Together: Uses Market Basket Analysis (FP-Growth algorithm) to find strong association rules between items in the exact same cart.
     *   Customers Also Liked: Uses Cosine Similarity to recommend products based on broader customer purchase patterns.
@@ -48,47 +48,63 @@ Built with Streamlit, Scikit-Learn and mlxtend, this project processes raw trans
 
 ## Project Architecture
 
-The project is split into two main components to separate heavy model training from the lightweight web application:
+| File | Purpose |
+|------|---------|
+| `setup_data.py` | Downloads the UCI Online Retail dataset (~23 MB) and writes `OnlineRetail.csv`. |
+| `generate_models.py` | Cleaning, RFM features, K-Means pipeline, market basket analysis, item similarity; exports the `.pkl` artifacts. |
+| `Shopper_Spectrum_app.py` | Streamlit app that loads the artifacts (no heavy processing at runtime). |
+| `utils.py` | Shared constants and helpers. |
+| `tests/` | Pytest suite for cleaning, RFM, segment labelling and recommenders. |
 
-1.  `generate_models.py`: The data engineering and machine learning pipeline. It cleans the raw data, engineers RFM features, trains the KMeans pipeline, runs the FP-Growth algorithm, computes sparse similarity matrices, and exports all necessary `.pkl` files.
-2.  `Shopper_Spectrum_app.py`: The Streamlit web interface that loads the exported models to provide real-time dashboards and predictions without needing to process the massive raw dataset on the fly.
+### Data cleaning
+Rows are removed when they have no CustomerID, belong to a cancelled invoice (`C...`), have zero/negative quantity or price, are exact duplicates, or are **not real products** (postage, bank charges, Amazon fees, manual adjustments, gift vouchers). This leaves about 391k rows and 4,334 customers.
+
+### Modelling notes
+*   **Segmentation:** `log1p` -> `StandardScaler` -> `KMeans(k=4)`. The log transform is needed because spend and frequency are heavily skewed. Silhouette scores for k=2..8 are 0.43, 0.34, 0.34, 0.32, 0.31, 0.31, 0.30; k=2 only separates active from inactive customers, so k=4 is used for actionable segments.
+*   **Frequently Bought Together:** FP-Growth on the 500 best-selling products (min support 1%, lift >= 1.2), keeping single-item rules.
+*   **Customers Also Liked:** item-item cosine similarity on who bought what; only the top 10 neighbours per product are stored, which keeps the artifact under 1 MB.
 
 ---
 
 ## Installation & Setup
 
-Follow these steps to run the project locally on your machine.
-
 ### 1. Clone the repository
 ```bash
-git clone https://github.com/yourusername/Shopper-Spectrum.git
-cd Shopper-Spectrum
+git clone https://github.com/Vasu-Rocks/Shopper-Spectrum-Customer-Segmentation-and-Product-Recommendations-in-E-Commerce.git
+cd Shopper-Spectrum-Customer-Segmentation-and-Product-Recommendations-in-E-Commerce
 ```
 
-### 2. Install Dependencies
-It is recommended to use a virtual environment.
+### 2. Install dependencies
+Use a virtual environment (Python 3.10+).
 ```bash
 pip install -r requirements.txt
 ```
 
-### 3. Add the Dataset
-Ensure that the raw dataset file `OnlineRetail.csv` is located in the root directory of the project.
-
-### 4. Generate the Models
-Before running the web app, you must process the data and generate the machine learning models. This step builds the similarity matrices, association rules, and customer profiles.
+### 3. Get the data and build the models
 ```bash
-python generate_models.py
+python setup_data.py       # downloads OnlineRetail.csv (~1 min)
+python generate_models.py  # trains everything (~40 s)
 ```
+You can skip this step: if the model files are missing, the app shows a **Download dataset and build models** button that does both.
 
-### 5. Launch the Application
-Once the `.pkl` files are generated in your directory, start the Streamlit server:
+### 4. Launch the app
 ```bash
 streamlit run Shopper_Spectrum_app.py
 ```
 
+### Run the tests
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
 ---
 
-##  Future Enhancements
-*   Integration with an SQL database (SQLite) to eliminate memory limitations for massive datasets.
-*   Implementation of Customer Lifetime Value predictions using models.
+## Future Enhancements
+*   Customer Lifetime Value prediction.
 *   Time-series forecasting for inventory demand.
+*   Cohort and churn analysis.
+*   SQL backend (SQLite) for datasets that do not fit in memory.
+
+## Dataset
+[Online Retail](https://archive.ics.uci.edu/dataset/352/online+retail), UCI Machine Learning Repository (CC BY 4.0). Transactions of a UK online gift retailer, Dec 2010 - Dec 2011. Amounts are in GBP.

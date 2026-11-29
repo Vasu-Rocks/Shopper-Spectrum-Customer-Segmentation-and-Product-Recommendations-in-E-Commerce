@@ -1,6 +1,5 @@
-# Data Files
+# Data Files (raw dataset is large; model .pkl files are committed so the app deploys instantly)
 *.csv
-*.pkl
 
 # Python
 __pycache__/
@@ -11,3 +10,5 @@ venv/
 
 # Environment
 .env
+.pytest_cache/
+.claude/
